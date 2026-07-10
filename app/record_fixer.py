@@ -16,6 +16,7 @@ from typing import Iterator
 
 RECORD_DIR = Path(os.environ.get("EASYNVR_RECORD_DIR", "/records"))
 STATE_DIR = Path(os.environ.get("STATE_DIR", "/state"))
+LOG_DIR = Path(os.environ.get("LOG_DIR", "/app/logs"))
 FFMPEG_PATH = os.environ.get("FFMPEG_PATH", "/tools/ffmpeg")
 SCAN_INTERVAL_SECONDS = int(os.environ.get("SCAN_INTERVAL_SECONDS", "10"))
 MIN_STABLE_AGE_SECONDS = int(os.environ.get("MIN_STABLE_AGE_SECONDS", "45"))
@@ -49,8 +50,23 @@ class Track:
         return self.duration / self.timescale
 
 
+_log_file = None
+
+
+def _get_log_file():
+    global _log_file
+    if _log_file is None:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        _log_file = open(LOG_DIR / "fixer.log", "a", encoding="utf-8")
+    return _log_file
+
+
 def log(message: str) -> None:
-    print(time.strftime("%Y-%m-%d %H:%M:%S"), message, flush=True)
+    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"{timestamp} {message}"
+    print(line, flush=True)
+    _get_log_file().write(line + "\n")
+    _get_log_file().flush()
 
 
 def read_u32(data: bytes, offset: int) -> int:

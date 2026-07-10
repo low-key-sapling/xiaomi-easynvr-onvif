@@ -19,8 +19,8 @@ services:
     working_dir: /app
     command: ["python", "-u", "/app/app.py"]
     volumes:
-      - ./app/app.py:/app/app.py:ro
       - /opt/lowkey/dockercompose/go2rtc:/config:ro
+      - ./logs/bridge:/app/logs
 
   xiaomi-record-fixer:
     image: xiaomi-easynvr-onvif:local
@@ -42,6 +42,6 @@ services:
     working_dir: /app
     command: ["python", "-u", "/app/record_fixer.py"]
     volumes:
-      - ./app/record_fixer.py:/app/record_fixer.py:ro
       - ./state:/state
       - ${EASYNVR_RECORD_PATH}:/records
+      - ./logs/fixer:/app/logs

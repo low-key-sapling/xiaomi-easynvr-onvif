@@ -73,6 +73,7 @@ CONFIG = {
     "xiaomi_pass_token": env("XIAOMI_PASS_TOKEN", ""),
     "xiaomi_sid": env("XIAOMI_SID", "xiaomiio"),
     "xiaomi_base_url": env("XIAOMI_BASE_URL", "https://api.io.mi.com/app"),
+    "xiaomi_user_agent": env("XIAOMI_USER_AGENT", "MiHome/8.0"),
     "miio_timeout": float(env("MIIO_TIMEOUT", "5")),
     "ptz_async": env("PTZ_ASYNC", "true").lower() != "false",
 }
@@ -157,7 +158,7 @@ class XiaomiCloudClient:
                 login_url,
                 headers={
                     "Cookie": f"userId={CONFIG['xiaomi_user_id']}; passToken={pass_token}",
-                    "User-Agent": "MiHome/8.0",
+                    "User-Agent": CONFIG["xiaomi_user_agent"],
                 },
             )
             login_data = self._read_login_response(opener.open(request, timeout=20))
@@ -167,7 +168,7 @@ class XiaomiCloudClient:
                 raise RuntimeError("小米登录响应缺少跳转地址")
 
             opener.open(
-                urllib.request.Request(location, headers={"User-Agent": "MiHome/8.0"}),
+                urllib.request.Request(location, headers={"User-Agent": CONFIG["xiaomi_user_agent"]}),
                 timeout=20,
             ).read()
             cookies = {cookie.name: cookie.value for cookie in cookie_jar}
@@ -203,7 +204,7 @@ class XiaomiCloudClient:
             headers={
                 "Cookie": cookie_header,
                 "Content-Type": "application/x-www-form-urlencoded",
-                "User-Agent": "MiHome/8.0",
+                "User-Agent": CONFIG["xiaomi_user_agent"],
             },
         )
         response = urllib.request.urlopen(request, timeout=20).read()
@@ -374,6 +375,8 @@ class LocalMiioPtzClient:
 class OnvifService:
     def __init__(self, ptz_client: LocalMiioPtzClient) -> None:
         self.ptz_client = ptz_client
+        self._last_ptz_error: Exception | None = None
+        self._ptz_error_lock = threading.Lock()
 
     def handle(self, action: str, root: ET.Element) -> str:
         handlers = {
@@ -602,8 +605,12 @@ class OnvifService:
         try:
             result = self.ptz_client.move(direction)
             logging.info("小米云台 %s 调用完成: %s", direction, result)
-        except Exception:
+            with self._ptz_error_lock:
+                self._last_ptz_error = None
+        except Exception as exc:
             logging.exception("小米云台 %s 调用失败", direction)
+            with self._ptz_error_lock:
+                self._last_ptz_error = exc
 
     def calibrate(self) -> Any:
         logging.info("HTTP 调试接口 -> 小米云台校准 operation=5")
@@ -821,9 +828,17 @@ def ptz_node_block() -> str:
 
 
 def main() -> None:
+    log_dir = env("LOG_DIR", "/app/logs")
+    os.makedirs(log_dir, exist_ok=True)
+    log_file = os.path.join(log_dir, "bridge.log")
+
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(message)s",
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(log_file, encoding="utf-8"),
+        ],
     )
     cloud_client = XiaomiCloudClient()
     ptz_client = LocalMiioPtzClient(cloud_client)
