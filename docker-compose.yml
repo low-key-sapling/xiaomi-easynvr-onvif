@@ -1,7 +1,7 @@
 services:
-  xiaomi-onvif-ptz-bridge:
+  xiaomi-onvif-bridge:
     image: xiaomi-easynvr-onvif:latest
-    container_name: xiaomi-onvif-ptz-bridge
+    container_name: xiaomi-onvif-bridge
     network_mode: host
     restart: unless-stopped
     env_file:
@@ -12,14 +12,14 @@ services:
         max-size: "10m"
         max-file: "3"
     working_dir: /app
-    command: ["python", "-u", "/app/app.py"]
+    command: [ "python", "-u", "/app/app.py" ]
     volumes:
       - ./go2rtc/go2rtc.yaml:/config:ro
       - ./xiaomi-easynvr-onvif/logs/bridge:/app/logs
 
-  xiaomi-record-fixer:
+  xiaomi-onvif-fixer:
     image: xiaomi-easynvr-onvif:latest
-    container_name: xiaomi-record-fixer
+    container_name: xiaomi-onvif-fixer
     network_mode: none
     restart: unless-stopped
     env_file:
@@ -30,7 +30,7 @@ services:
         max-size: "10m"
         max-file: "3"
     working_dir: /app
-    command: ["python", "-u", "/app/record_fixer.py"]
+    command: [ "python", "-u", "/app/record_fixer.py" ]
     volumes:
       - ./xiaomi-easynvr-onvif/state:/state
       - ${EASYNVR_RECORD_PATH}:/records
