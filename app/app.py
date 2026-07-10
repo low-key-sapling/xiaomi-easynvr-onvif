@@ -377,6 +377,10 @@ class OnvifService:
         self.ptz_client = ptz_client
         self._last_ptz_error: Exception | None = None
         self._ptz_error_lock = threading.Lock()
+        self._async_move_lock = threading.Lock()
+        self._async_move_event = threading.Event()
+        self._pending_direction: str | None = None
+        self._async_worker: threading.Thread | None = None
 
     def handle(self, action: str, root: ET.Element) -> str:
         handlers = {
@@ -597,9 +601,32 @@ class OnvifService:
     def _move(self, direction: str, source: str) -> None:
         logging.info("ONVIF %s -> 小米云台 %s operation=%s", source, direction, PTZ_OPERATIONS.get(direction))
         if CONFIG["ptz_async"]:
-            threading.Thread(target=self._move_sync, args=(direction,), daemon=True).start()
+            self._enqueue_async_move(direction)
             return
         self._move_sync(direction)
+
+    def _enqueue_async_move(self, direction: str) -> None:
+        with self._async_move_lock:
+            self._pending_direction = direction
+            if self._async_worker is None or not self._async_worker.is_alive():
+                self._async_worker = threading.Thread(
+                    target=self._async_move_loop,
+                    name="xiaomi-ptz-worker",
+                    daemon=True,
+                )
+                self._async_worker.start()
+            self._async_move_event.set()
+
+    def _async_move_loop(self) -> None:
+        while True:
+            self._async_move_event.wait()
+            with self._async_move_lock:
+                direction = self._pending_direction
+                self._pending_direction = None
+                self._async_move_event.clear()
+            if direction is None:
+                continue
+            self._move_sync(direction)
 
     def _move_sync(self, direction: str) -> None:
         try:
@@ -694,10 +721,10 @@ class RequestHandler(BaseHTTPRequestHandler):
 def detect_action(root: ET.Element, soap_action: str) -> str:
     if soap_action:
         cleaned = soap_action.strip().strip('"')
-        if "/" in cleaned:
-            return cleaned.rsplit("/", 1)[-1]
         if "#" in cleaned:
             return cleaned.rsplit("#", 1)[-1]
+        if "/" in cleaned:
+            return cleaned.rsplit("/", 1)[-1]
         return cleaned
 
     body = first_child(root, "Body")

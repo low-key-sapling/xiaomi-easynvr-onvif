@@ -50,6 +50,15 @@ class Track:
         return self.duration / self.timescale
 
 
+@dataclass
+class FileAnalysis:
+    should_fix: bool
+    sample_rate: int
+    reason: str
+    video: Track | None
+    audio: Track | None
+
+
 _log_file = None
 
 
@@ -241,6 +250,35 @@ def parse_tracks(path: Path) -> list[Track]:
     return tracks
 
 
+def analyze_tracks(tracks: list[Track]) -> FileAnalysis:
+    video = next((track for track in tracks if track.handler == "vide"), None)
+    audio = next((track for track in tracks if track.handler == "soun"), None)
+    if not video or not audio or video.seconds <= 0 or audio.sample_count <= 0:
+        return FileAnalysis(
+            should_fix=False,
+            sample_rate=8000,
+            reason="缺少有效音视频轨",
+            video=video,
+            audio=audio,
+        )
+    audio_frame_seconds = 1024 / audio.timescale if audio.timescale > 0 else 0.128
+    expected_audio_frames = max(1.0, video.seconds / audio_frame_seconds)
+    sample_ratio = audio.sample_count / expected_audio_frames
+    duration_ratio = audio.seconds / video.seconds if video.seconds > 0 else 0.0
+    reason = (
+        f"video={video.seconds:.3f}s audio={audio.seconds:.3f}s "
+        f"audio_samples={audio.sample_count} expected={expected_audio_frames:.1f}"
+    )
+    sample_rate = audio.timescale if audio.timescale in (8000, 16000) else 8000
+    if duration_ratio > 1.35 or sample_ratio > 1.45:
+        return FileAnalysis(True, sample_rate, reason, video, audio)
+    return FileAnalysis(False, audio.timescale if audio.timescale > 0 else 8000, reason, video, audio)
+
+
+def analyze_file(path: Path) -> FileAnalysis:
+    return analyze_tracks(parse_tracks(path))
+
+
 def load_state() -> dict:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     if not STATE_FILE.exists():
@@ -298,22 +336,8 @@ def is_stable(path: Path, now: float) -> bool:
 
 
 def needs_fix(path: Path) -> tuple[bool, int, str]:
-    tracks = parse_tracks(path)
-    video = next((track for track in tracks if track.handler == "vide"), None)
-    audio = next((track for track in tracks if track.handler == "soun"), None)
-    if not video or not audio or video.seconds <= 0 or audio.sample_count <= 0:
-        return False, 8000, "缺少有效音视频轨"
-    audio_frame_seconds = 1024 / audio.timescale if audio.timescale > 0 else 0.128
-    expected_audio_frames = max(1.0, video.seconds / audio_frame_seconds)
-    sample_ratio = audio.sample_count / expected_audio_frames
-    duration_ratio = audio.seconds / video.seconds if video.seconds > 0 else 0.0
-    reason = (
-        f"video={video.seconds:.3f}s audio={audio.seconds:.3f}s "
-        f"audio_samples={audio.sample_count} expected={expected_audio_frames:.1f}"
-    )
-    if duration_ratio > 1.35 or sample_ratio > 1.45:
-        return True, audio.timescale if audio.timescale in (8000, 16000) else 8000, reason
-    return False, audio.timescale if audio.timescale > 0 else 8000, reason
+    analysis = analyze_file(path)
+    return analysis.should_fix, analysis.sample_rate, analysis.reason
 
 
 def validate_fixed(path: Path) -> tuple[bool, str]:
@@ -329,14 +353,13 @@ def validate_fixed(path: Path) -> tuple[bool, str]:
     return True, f"video={video.seconds:.3f}s audio={audio.seconds:.3f}s"
 
 
-def fix_file(path: Path, sample_rate: int) -> tuple[bool, str]:
+def fix_file(path: Path, analysis: FileAnalysis) -> tuple[bool, str]:
     temp_path = path.with_name(f".{path.name}.xiaomi-fix.tmp.mp4")
     try:
         if temp_path.exists():
             temp_path.unlink()
-        tracks = parse_tracks(path)
-        video = next((track for track in tracks if track.handler == "vide"), None)
-        audio = next((track for track in tracks if track.handler == "soun"), None)
+        video = analysis.video
+        audio = analysis.audio
         if not video or not audio or video.seconds <= 0:
             reason = "缺少有效音视频轨"
             log(f"修复失败: {path.name}; {reason}")
@@ -357,7 +380,7 @@ def fix_file(path: Path, sample_rate: int) -> tuple[bool, str]:
             "-map", "0:v:0", "-map", "0:a:0",
             "-c:v", "copy",
             "-af", filter_graph,
-            "-c:a", "aac", "-ar", str(sample_rate), "-ac", "1",
+            "-c:a", "aac", "-ar", str(analysis.sample_rate), "-ac", "1",
             "-movflags", "+faststart",
             str(temp_path),
         ]
@@ -404,8 +427,12 @@ def iter_record_files() -> Iterator[Path]:
 
 def scan_once(state: dict, ignore_skip_before: bool = False) -> dict[str, int]:
     now = time.time()
-    state_cutoff = 0.0 if ignore_skip_before else float(state.get("skip_before_epoch", 0))
-    cutoff = max(state_cutoff, now - MAX_LOOKBACK_HOURS * 3600)
+    explicit_targets = bool(TARGET_DATE or TARGET_FILES)
+    if ignore_skip_before or explicit_targets:
+        cutoff = 0.0
+    else:
+        state_cutoff = float(state.get("skip_before_epoch", 0))
+        cutoff = max(state_cutoff, now - MAX_LOOKBACK_HOURS * 3600)
     processed: dict[str, str] = state.setdefault("processed", {})
     failed: dict[str, dict[str, str | int]] = state.setdefault("failed", {})
     stats = {"scanned": 0, "fixed": 0, "skipped": 0, "failed": 0}
@@ -431,15 +458,15 @@ def scan_once(state: dict, ignore_skip_before: bool = False) -> dict[str, int]:
             stats["skipped"] += 1
             continue
         try:
-            should_fix, sample_rate, reason = needs_fix(path)
+            analysis = analyze_file(path)
         except Exception as exc:
             log(f"分析失败: {path.name}; {exc}")
             mark_failed(state, key, current_signature, "analyze", f"{type(exc).__name__}: {exc}")
             stats["failed"] += 1
             continue
-        if should_fix:
-            log(f"发现小米音频时间轴异常: {path.name}; {reason}")
-            fixed, fix_reason = fix_file(path, sample_rate)
+        if analysis.should_fix:
+            log(f"发现小米音频时间轴异常: {path.name}; {analysis.reason}")
+            fixed, fix_reason = fix_file(path, analysis)
             if fixed:
                 processed[key] = signature(path)
                 forget_failed(state, key)
@@ -448,7 +475,7 @@ def scan_once(state: dict, ignore_skip_before: bool = False) -> dict[str, int]:
                 mark_failed(state, key, current_signature, "fix", fix_reason)
                 stats["failed"] += 1
         else:
-            log(f"跳过正常文件: {path.name}; {reason}")
+            log(f"跳过正常文件: {path.name}; {analysis.reason}")
             processed[key] = current_signature
             forget_failed(state, key)
             stats["skipped"] += 1
