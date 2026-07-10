@@ -1,0 +1,47 @@
+services:
+  xiaomi-onvif-ptz-bridge:
+    build:
+      context: .
+    image: xiaomi-easynvr-onvif:local
+    container_name: xiaomi-onvif-ptz-bridge
+    network_mode: host
+    restart: unless-stopped
+    env_file:
+      - ${ENV_FILE:-.env}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      XIAOMI_CONFIG_PATH: /opt/lowkey/dockercompose/go2rtc/go2rtc.yaml
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    working_dir: /app
+    command: ["python", "-u", "/app/app.py"]
+    volumes:
+      - ./app/app.py:/app/app.py:ro
+      - /opt/lowkey/dockercompose/go2rtc:/config:ro
+
+  xiaomi-record-fixer:
+    image: xiaomi-easynvr-onvif:local
+    container_name: xiaomi-record-fixer
+    network_mode: none
+    restart: unless-stopped
+    env_file:
+      - ${ENV_FILE:-.env}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      EASYNVR_RECORD_DIR: /records
+      STATE_DIR: /state
+      FFMPEG_PATH: /usr/bin/ffmpeg
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    working_dir: /app
+    command: ["python", "-u", "/app/record_fixer.py"]
+    volumes:
+      - ./app/record_fixer.py:/app/record_fixer.py:ro
+      - ./state:/state
+      - ${EASYNVR_RECORD_PATH}:/records

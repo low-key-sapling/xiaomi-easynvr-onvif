@@ -1,0 +1,7 @@
+.env
+generated/go2rtc/go2rtc.yaml
+state/state.json
+records/
+*.log
+__pycache__/
+*.pyc

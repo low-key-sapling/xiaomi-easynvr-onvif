@@ -1,0 +1,91 @@
+services:
+  go2rtc-xiaomi:
+    image: alexxit/go2rtc:latest
+    container_name: xiaomi-go2rtc
+    network_mode: host
+    restart: unless-stopped
+    env_file:
+      - ${ENV_FILE:-.env}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    volumes:
+      - ./generated/go2rtc:/config
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        cat > /config/go2rtc.yaml <<EOF
+        api:
+          listen: ":$${GO2RTC_API_PORT}"
+
+        rtsp:
+          listen: ":$${GO2RTC_RTSP_PORT}"
+
+        webrtc:
+          listen: ":$${GO2RTC_WEBRTC_PORT}"
+
+        streams:
+          $${GO2RTC_MAIN_STREAM_NAME}:
+            - "xiaomi://$${XIAOMI_USER_ID}:$${XIAOMI_REGION}@$${XIAOMI_LOCAL_IP}?did=$${XIAOMI_DID}&model=$${XIAOMI_MODEL}&subtype=$${XIAOMI_MAIN_SUBTYPE}"
+          $${GO2RTC_RECORD_STREAM_NAME}:
+            - "ffmpeg:$${GO2RTC_MAIN_STREAM_NAME}#video=copy#audio=aac#raw=-af aresample=async=1000:first_pts=0"
+
+        xiaomi:
+          "$${XIAOMI_USER_ID}": "$${XIAOMI_PASS_TOKEN}"
+        EOF
+        exec go2rtc -config /config/go2rtc.yaml
+
+  xiaomi-onvif-ptz-bridge:
+    build:
+      context: .
+    image: xiaomi-easynvr-onvif:local
+    container_name: xiaomi-onvif-ptz-bridge
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      - go2rtc-xiaomi
+    env_file:
+      - ${ENV_FILE:-.env}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      XIAOMI_CONFIG_PATH: /config/go2rtc.yaml
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    working_dir: /app
+    command: ["python", "-u", "/app/app.py"]
+    volumes:
+      - ./app/app.py:/app/app.py:ro
+      - ./generated/go2rtc:/config:ro
+
+  xiaomi-record-fixer:
+    image: xiaomi-easynvr-onvif:local
+    container_name: xiaomi-record-fixer
+    network_mode: none
+    restart: unless-stopped
+    env_file:
+      - ${ENV_FILE:-.env}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      EASYNVR_RECORD_DIR: /records
+      STATE_DIR: /state
+      FFMPEG_PATH: /usr/bin/ffmpeg
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    working_dir: /app
+    command: ["python", "-u", "/app/record_fixer.py"]
+    volumes:
+      - ./app/record_fixer.py:/app/record_fixer.py:ro
+      - ./state:/state
+      - ${EASYNVR_RECORD_PATH}:/records
