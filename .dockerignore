@@ -1,0 +1,7 @@
+.git
+.env
+logs/
+state/
+generated/
+__pycache__/
+*.pyc

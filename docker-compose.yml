@@ -10,7 +10,7 @@ services:
       - ${ENV_FILE:-.env}
     environment:
       TZ: ${TZ:-Asia/Shanghai}
-      XIAOMI_CONFIG_PATH: /opt/lowkey/dockercompose/go2rtc/go2rtc.yaml
+      XIAOMI_CONFIG_PATH: /config/go2rtc.yaml
     logging:
       driver: json-file
       options:
@@ -19,7 +19,7 @@ services:
     working_dir: /app
     command: ["python", "-u", "/app/app.py"]
     volumes:
-      - /opt/lowkey/dockercompose/go2rtc:/config:ro
+      - ${GO2RTC_CONFIG_DIR}:/config:ro
       - ./logs/bridge:/app/logs
 
   xiaomi-record-fixer:

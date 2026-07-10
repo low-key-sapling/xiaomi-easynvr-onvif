@@ -1,72 +1,61 @@
-# 小米摄像头接入 EasyNVR 项目链
+# 小米摄像头接入 EasyNVR
 
-本项目把一台小米摄像头整理成可分享、可复用的 Docker Compose 项目链：
+本项目只负责两件事：
 
-1. `go2rtc-xiaomi` 从小米接口导出 RTSP。
-2. `xiaomi-onvif-ptz-bridge` 把 RTSP 和 PTZ 控制桥接成 ONVIF。
-3. EasyNVR 通过 ONVIF 添加摄像头并录像。
-4. `xiaomi-record-fixer` 离线修复 EasyNVR 录制出的 MP4 音频时间轴。
+1. `xiaomi-onvif-ptz-bridge`：把已有 `go2rtc` 输出的 RTSP 和截图地址封装成 ONVIF 设备，供 EasyNVR 接入并调用 PTZ。
+2. `xiaomi-record-fixer`：离线修复 EasyNVR 录制出的 MP4 音频时间轴。
 
-EasyNVR 本体不包含在本项目里。请先在 NAS、服务器或其他机器上安装并运行 EasyNVR。
+本项目**不负责启动 `go2rtc`**。你需要先有一个已经运行的外部 `go2rtc`，并且它的配置目录中已经存在 `go2rtc.yaml`。
 
-## 重要原则
+## 架构
 
-- 不要让多个系统同时拉小米源流。小米 RTSP 是通过 go2rtc 从小米接口导出的，多路拉流容易导致卡顿。
-- EasyNVR 只添加 ONVIF 设备，最终只拉 `mi_cam_rec` 这一条录制流。
-- 录像修复服务是离线文件处理，`network_mode: none`，不会再拉摄像头实时流。
-- `.env` 里有小米账号、DID、passToken、内网 IP 等敏感信息，不要分享。
+```text
+外部 go2rtc -> RTSP / snapshot
+                 |
+                 v
+xiaomi-onvif-ptz-bridge -> ONVIF -> EasyNVR
+                 |
+                 v
+        xiaomi-record-fixer -> 修复 EasyNVR 录像文件
+```
 
-## 目录说明
+## 目录
 
 ```text
 xiaomi-easynvr-onvif/
 ├── app/
-│   ├── app.py                 # ONVIF + PTZ 桥接服务
-│   └── record_fixer.py        # EasyNVR 录像修复服务
+│   ├── app.py
+│   └── record_fixer.py
 ├── docs/
-│   ├── project-background.md  # 项目背景、链路设计和边界
-│   ├── setup-from-zero.md     # 从获取参数到运行成功的完整教程
-│   ├── camera-support.md      # 小米摄像头支持性查证
-│   ├── easynvr.md             # EasyNVR 接入教程
-│   ├── security.md            # 脱敏与分享检查清单
-│   └── troubleshooting.md     # 常见问题排查
-├── generated/go2rtc/          # 运行时生成 go2rtc.yaml，包含敏感 token
-├── state/                     # 录像修复状态文件
+├── state/
 ├── Dockerfile
 ├── docker-compose.yml
-├── .env.example
-└── .gitignore
+├── docker-compose.yml.bak
+└── .env.example
 ```
 
-## 准备信息
+`docker-compose.yml.bak` 仅作为历史参考，主入口是 `docker-compose.yml`。
 
-如果是第一次部署，建议先按 [docs/setup-from-zero.md](docs/setup-from-zero.md) 一步一步做。  
-如果还不确定摄像头型号是否支持，先看 [docs/camera-support.md](docs/camera-support.md)。
+`docs/` 目录下的部分长文档仍保留历史方案说明；如果与当前仓库配置冲突，以 `docker-compose.yml`、`.env.example` 和本 README 为准。
 
-请先准备以下信息：
+## 前提
 
-- NAS 或服务器 IP：例如 `192.168.1.10`
-- 小米摄像头局域网 IP：例如 `192.168.1.50`
-- 小米账号 `user_id`
-- 小米摄像头 `did`
-- 小米摄像头型号：例如 `chuangmi.camera.029a02`
-- go2rtc Xiaomi `passToken`：形如 `V1:...`
-- EasyNVR 中该摄像头的录像目录
+开始前请确认：
 
-`passToken` 可以从你已有的 go2rtc 小米配置里复制，格式通常类似：
+- 外部 `go2rtc` 已经在运行。
+- 外部 `go2rtc` 的配置目录中有 `go2rtc.yaml`。
+- `go2rtc` 已经能输出你要给 EasyNVR 使用的 RTSP 流和截图地址。
+- EasyNVR 已经安装在其他机器或同机环境中。
 
-```yaml
-xiaomi:
-  "123456789": "V1:replace_with_your_xiaomi_pass_token"
-```
+当前桥接服务默认依赖这些外部资源：
+
+- RTSP：`RTSP_URL`
+- 截图：`SNAPSHOT_URL`
+- 小米账号 token：
+  - 优先使用环境变量 `XIAOMI_PASS_TOKEN`
+  - 如果未设置，则从 `/config/go2rtc.yaml` 中按 `XIAOMI_USER_ID` 查找
 
 ## 快速开始
-
-进入项目目录：
-
-```bash
-cd /volume2/Share/xiaomi-easynvr-onvif
-```
 
 复制环境变量模板：
 
@@ -74,57 +63,60 @@ cd /volume2/Share/xiaomi-easynvr-onvif
 cp .env.example .env
 ```
 
-编辑 `.env`，至少改这些字段：
+编辑 `.env`，至少确认这些字段：
 
 ```env
-NAS_HOST=192.168.1.10
+GO2RTC_CONFIG_DIR=/path/to/go2rtc/config
 XIAOMI_USER_ID=123456789
 XIAOMI_PASS_TOKEN=V1:replace_with_your_xiaomi_pass_token
-XIAOMI_REGION=cn
 XIAOMI_DID=123456789
 XIAOMI_LOCAL_IP=192.168.1.50
 XIAOMI_MODEL=chuangmi.camera.029a02
 ONVIF_PUBLIC_HOST=192.168.1.10
-RTSP_URL=rtsp://192.168.1.10:8554/mi_cam_rec
-SNAPSHOT_URL=http://192.168.1.10:1984/api/frame.jpeg?src=mi_cam
+RTSP_URL=rtsp://192.168.1.10:8554/livingroom_cam_rec
+SNAPSHOT_URL=http://192.168.1.10:1984/api/frame.jpeg?src=livingroom_cam
 EASYNVR_RECORD_PATH=/path/to/easynvr_rec/channel_id/profile_1
 ```
 
-首次启动：
+说明：
+
+- `GO2RTC_CONFIG_DIR` 必须是宿主机上的目录，且目录中包含 `go2rtc.yaml`。
+- `RTSP_URL` 和 `SNAPSHOT_URL` 应该指向外部 `go2rtc` 实际可访问的地址。
+- `EASYNVR_RECORD_PATH` 是 EasyNVR 某个通道下的 `profile_1` 目录。
+
+启动：
 
 ```bash
 docker compose up -d --build
 ```
 
-查看状态：
+查看服务状态：
 
 ```bash
 docker compose ps
-docker compose logs --tail 80 go2rtc-xiaomi
 docker compose logs --tail 80 xiaomi-onvif-ptz-bridge
 docker compose logs --tail 80 xiaomi-record-fixer
 ```
 
-如果只是想用模板校验 compose 文件，而还没有创建 `.env`，可以执行：
+如果只是校验模板，而还没有创建 `.env`：
 
 ```bash
 ENV_FILE=.env.example docker compose --env-file .env.example config
 ```
 
-## 运行端口
+## Compose 服务
 
-默认端口如下：
+主 Compose 只包含两个服务：
 
-| 服务 | 端口 | 用途 |
-| --- | --- | --- |
-| go2rtc API | `1984` | 截图、调试、Web 页面 |
-| go2rtc RTSP | `8554` | EasyNVR 最终拉流来源 |
-| go2rtc WebRTC | `8555` | 可选调试 |
-| ONVIF 桥接 | `18080` | EasyNVR 添加 ONVIF 设备 |
+- `xiaomi-onvif-ptz-bridge`
+- `xiaomi-record-fixer`
 
-如果这些端口已被占用，请在 `.env` 中修改对应端口，并同步修改 `RTSP_URL`、`SNAPSHOT_URL`。
+其中：
 
-## EasyNVR 添加方式
+- 桥接服务使用 host 网络，向 EasyNVR 提供 ONVIF 能力。
+- 修复服务不联网，只处理挂载进来的录像目录。
+
+## ONVIF 接入 EasyNVR
 
 在 EasyNVR 中手动添加设备：
 
@@ -139,34 +131,25 @@ ENV_FILE=.env.example docker compose --env-file .env.example config
 
 - EasyNVR 可以预览画面。
 - 云台控制可以左、右、上、下移动。
-- 录像能生成到 EasyNVR 的通道目录。
+- EasyNVR 能正常生成录像文件。
 
-通道目录通常类似：
+确认通道目录后，把 `.env` 中的 `EASYNVR_RECORD_PATH` 指向对应的 `profile_1` 目录。
 
-```text
-/path/to/easynvr_rec/<channel_id>/profile_1
-```
-
-确认目录后，把 `.env` 的 `EASYNVR_RECORD_PATH` 改成这个 `profile_1` 目录，然后重启录像修复服务：
+如果只想重启录像修复服务：
 
 ```bash
 docker compose up -d xiaomi-record-fixer
 ```
 
-## 录像修复逻辑
+## 录像修复
 
-小米流经 go2rtc 和 EasyNVR 录制后，可能出现音频时间轴异常，表现为：
+`xiaomi-record-fixer` 用来处理 EasyNVR 录制的 MP4 文件，目标是修正音频时间轴异常。
 
-- EasyNVR 页面显示的视频时长约为实际两倍。
-- 播放到约 1 分钟后卡住。
+常见现象：
+
+- 页面显示视频时长接近实际两倍。
+- 播放约 1 分钟后卡住。
 - 需要重新打开录像才能继续播放下一段。
-
-`xiaomi-record-fixer` 会扫描 EasyNVR 的 MP4 文件，稳定后再处理：
-
-- 视频轨保持复制，不改变 HEVC 编码和分辨率。
-- 音频重新整理为 AAC。
-- 保留音频，修正音频时间轴。
-- 断裂片段修复失败时记录签名，不会反复抛异常或刷日志。
 
 默认策略：
 
@@ -177,7 +160,7 @@ docker compose up -d xiaomi-record-fixer
 | `MIN_STABLE_AGE_SECONDS` | `45` | 文件最后修改超过该时间才处理 |
 | `MAX_LOOKBACK_HOURS` | `12` | 常驻模式只回看最近多少小时 |
 
-如果要一次性补修历史录像，可以临时执行：
+如果要一次性补修历史录像：
 
 ```bash
 docker compose run --rm \
@@ -186,24 +169,18 @@ docker compose run --rm \
   xiaomi-record-fixer
 ```
 
-## 验证命令
+## 验证
 
-健康检查：
+桥接健康检查：
 
 ```bash
 curl -s http://127.0.0.1:18080/health
 ```
 
-go2rtc 截图：
-
-```bash
-curl -o snapshot.jpg "http://127.0.0.1:1984/api/frame.jpeg?src=mi_cam"
-```
-
 RTSP 拉流测试：
 
 ```bash
-ffmpeg -hide_banner -t 5 -i rtsp://127.0.0.1:8554/mi_cam_rec -f null -
+ffmpeg -hide_banner -t 5 -i rtsp://127.0.0.1:8554/livingroom_cam_rec -f null -
 ```
 
 录像文件校验：
@@ -220,18 +197,22 @@ Audio: aac, 8000 Hz, mono
 Duration: 00:01:00
 ```
 
-## 日志窗口
+## 日志与状态
 
-三个服务都使用 Docker `json-file` 滚动日志：
+两个容器都使用 Docker `json-file` 滚动日志：
 
 ```yaml
 max-size: "10m"
 max-file: "3"
 ```
 
-每个容器最多保留约 30MB 日志，避免长期运行后日志文件无限增长。
+本地目录用途：
 
-## 停止和更新
+- `./logs/bridge`：桥接服务日志
+- `./logs/fixer`：录像修复服务日志
+- `./state`：录像修复状态文件
+
+## 停止与更新
 
 停止：
 
@@ -245,26 +226,11 @@ docker compose down
 docker compose up -d --build
 ```
 
-仅重启录像修复：
-
-```bash
-docker compose restart xiaomi-record-fixer
-```
-
 ## 分享前检查
 
-分享给朋友前，请确认：
+分享仓库或打包项目之前，请确认：
 
-- 没有 `.env` 文件。
-- 没有 `generated/go2rtc/go2rtc.yaml`。
-- 没有 `state/state.json`。
-- 没有真实录像文件。
-- 文档中没有你的真实 IP、user_id、did、passToken。
-
-可以执行：
-
-```bash
-find . -maxdepth 4 -type f | sort
-```
-
-再按 `docs/security.md` 做一次检查。
+- 没有 `.env`
+- 没有 `logs/`
+- 没有 `state/state.json`
+- 没有任何真实的小米账号、passToken、DID、内网 IP
