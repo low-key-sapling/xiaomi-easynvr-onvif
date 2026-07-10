@@ -1,6 +1,6 @@
 services:
   xiaomi-onvif-ptz-bridge:
-    image: ${IMAGE_NAME}
+    image: xiaomi-easynvr-onvif:latest
     container_name: xiaomi-onvif-ptz-bridge
     network_mode: host
     restart: unless-stopped
@@ -14,11 +14,11 @@ services:
     working_dir: /app
     command: ["python", "-u", "/app/app.py"]
     volumes:
-      - ${GO2RTC_CONFIG_DIR}:/config:ro
+      - ./go2rtc/go2rtc.yaml:/config:ro
       - ./xiaomi-easynvr-onvif/logs/bridge:/app/logs
 
   xiaomi-record-fixer:
-    image: ${IMAGE_NAME}
+    image: xiaomi-easynvr-onvif:latest
     container_name: xiaomi-record-fixer
     network_mode: none
     restart: unless-stopped
