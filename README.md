@@ -7,6 +7,19 @@
 
 本项目**不负责启动 `go2rtc`**。你需要先有一个已经运行的外部 `go2rtc`，并且它的配置目录中已经存在 `go2rtc.yaml`。
 
+默认部署模型是：
+
+- `docker-compose.yml` 放在上一级目录，例如 `/opt/lowkey/dockercompose/docker-compose.yml`
+- 项目代码放在子目录 `xiaomi-easynvr-onvif/`
+- Compose 显式读取 `./xiaomi-easynvr-onvif/.env`
+- 服务通过镜像直接启动，不在部署机本地构建
+
+由于卷挂载里也使用了 `.env` 中的变量，执行 `docker compose` 时要显式带上：
+
+```bash
+--env-file ./xiaomi-easynvr-onvif/.env
+```
+
 ## 架构
 
 ```text
@@ -22,19 +35,26 @@ xiaomi-onvif-ptz-bridge -> ONVIF -> EasyNVR
 ## 目录
 
 ```text
-xiaomi-easynvr-onvif/
-├── app/
-│   ├── app.py
-│   └── record_fixer.py
-├── docs/
-├── state/
-├── Dockerfile
+dockercompose/
 ├── docker-compose.yml
-├── docker-compose.yml.bak
-└── .env.example
+└── xiaomi-easynvr-onvif/
+    ├── .env
+    ├── .env.example
+    ├── Dockerfile
+    ├── app/
+    │   ├── app.py
+    │   └── record_fixer.py
+    ├── docs/
+    ├── logs/
+    ├── state/
+    └── docker-compose.yml.bak
 ```
 
-`docker-compose.yml.bak` 仅作为历史参考，主入口是 `docker-compose.yml`。
+其中：
+
+- 主入口是上一级目录的 `docker-compose.yml`
+- 环境变量文件是 `xiaomi-easynvr-onvif/.env`
+- 日志目录默认是 `xiaomi-easynvr-onvif/logs/`
 
 `docs/` 目录下的部分长文档仍保留历史方案说明；如果与当前仓库配置冲突，以 `docker-compose.yml`、`.env.example` 和本 README 为准。
 
@@ -60,12 +80,15 @@ xiaomi-easynvr-onvif/
 复制环境变量模板：
 
 ```bash
-cp .env.example .env
+cp xiaomi-easynvr-onvif/.env.example xiaomi-easynvr-onvif/.env
 ```
+
+复制后，实际生效的环境变量文件位置就是当前部署目录下的 `xiaomi-easynvr-onvif/.env`。
 
 编辑 `.env`，至少确认这些字段：
 
 ```env
+IMAGE_NAME=xiaomi-easynvr-onvif:local
 GO2RTC_CONFIG_DIR=/path/to/go2rtc/config
 XIAOMI_USER_ID=123456789
 XIAOMI_PASS_TOKEN=V1:replace_with_your_xiaomi_pass_token
@@ -80,28 +103,47 @@ EASYNVR_RECORD_PATH=/path/to/easynvr_rec/channel_id/profile_1
 
 说明：
 
+- `IMAGE_NAME` 是部署时实际启动的镜像名。
 - `GO2RTC_CONFIG_DIR` 必须是宿主机上的目录，且目录中包含 `go2rtc.yaml`。
 - `RTSP_URL` 和 `SNAPSHOT_URL` 应该指向外部 `go2rtc` 实际可访问的地址。
 - `EASYNVR_RECORD_PATH` 是 EasyNVR 某个通道下的 `profile_1` 目录。
+- `.env.example` 中每个变量前都带有中文说明，不确定含义时直接按注释填写。
+- `docker-compose.yml` 默认读取的不是同级 `.env`，而是子目录 `xiaomi-easynvr-onvif/.env`。
+
+先准备镜像，然后再启动。
+
+如果你使用远端镜像仓库：
+
+```bash
+docker pull your-registry/xiaomi-easynvr-onvif:latest
+```
+
+然后把 `.env` 中的 `IMAGE_NAME` 改成对应镜像名。
+
+如果你使用本地导入镜像：
+
+```bash
+docker load -i xiaomi-easynvr-onvif.tar
+```
 
 启动：
 
 ```bash
-docker compose up -d --build
+docker compose --env-file ./xiaomi-easynvr-onvif/.env up -d
 ```
 
 查看服务状态：
 
 ```bash
-docker compose ps
-docker compose logs --tail 80 xiaomi-onvif-ptz-bridge
-docker compose logs --tail 80 xiaomi-record-fixer
+docker compose --env-file ./xiaomi-easynvr-onvif/.env ps
+docker compose --env-file ./xiaomi-easynvr-onvif/.env logs --tail 80 xiaomi-onvif-ptz-bridge
+docker compose --env-file ./xiaomi-easynvr-onvif/.env logs --tail 80 xiaomi-record-fixer
 ```
 
-如果只是校验模板，而还没有创建 `.env`：
+`xiaomi-easynvr-onvif/.env` 准备好以后，可以直接校验 Compose：
 
 ```bash
-ENV_FILE=.env.example docker compose --env-file .env.example config
+docker compose --env-file ./xiaomi-easynvr-onvif/.env config
 ```
 
 ## Compose 服务
@@ -138,7 +180,7 @@ ENV_FILE=.env.example docker compose --env-file .env.example config
 如果只想重启录像修复服务：
 
 ```bash
-docker compose up -d xiaomi-record-fixer
+docker compose --env-file ./xiaomi-easynvr-onvif/.env up -d xiaomi-record-fixer
 ```
 
 ## 录像修复
@@ -163,7 +205,7 @@ docker compose up -d xiaomi-record-fixer
 如果要一次性补修历史录像：
 
 ```bash
-docker compose run --rm \
+docker compose --env-file ./xiaomi-easynvr-onvif/.env run --rm \
   -e RUN_ONCE=true \
   -e PROCESS_EXISTING=true \
   xiaomi-record-fixer
@@ -208,22 +250,25 @@ max-file: "3"
 
 本地目录用途：
 
-- `./logs/bridge`：桥接服务日志
-- `./logs/fixer`：录像修复服务日志
-- `./state`：录像修复状态文件
+- `xiaomi-easynvr-onvif/logs/bridge`：桥接服务日志
+- `xiaomi-easynvr-onvif/logs/fixer`：录像修复服务日志
+- `xiaomi-easynvr-onvif/state`：录像修复状态文件
+
+也就是说，日志默认就挂载在当前项目目录下的 `xiaomi-easynvr-onvif/logs/`。
 
 ## 停止与更新
 
 停止：
 
 ```bash
-docker compose down
+docker compose --env-file ./xiaomi-easynvr-onvif/.env down
 ```
 
 重新构建并启动：
 
 ```bash
-docker compose up -d --build
+docker compose --env-file ./xiaomi-easynvr-onvif/.env pull
+docker compose --env-file ./xiaomi-easynvr-onvif/.env up -d
 ```
 
 ## 分享前检查
